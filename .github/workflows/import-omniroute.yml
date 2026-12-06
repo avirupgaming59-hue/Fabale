@@ -1,0 +1,97 @@
+name: Import OmniRoute snapshot
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: fabale-omniroute-import
+  cancel-in-progress: false
+
+jobs:
+  import-omniroute:
+    name: Copy OmniRoute into Fabale/OmniRoute
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout destination repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 1
+
+      - name: Check destination path
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -d "OmniRoute" ] && [ -n "$(find OmniRoute -mindepth 1 -print -quit)" ]; then
+            echo "::error::Fabale/OmniRoute already contains files. Refusing to overwrite existing data."
+            exit 1
+          fi
+
+      - name: Download the audited OmniRoute source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/omniroute-archive" "$RUNNER_TEMP/omniroute-extracted"
+          curl --fail --location --retry 5 --retry-all-errors \
+            "https://codeload.github.com/avirupgaming59-hue/OmniRoute/zip/ff49742d42bc16dc7893bfcbe18991310e338db2" \
+            --output "$RUNNER_TEMP/omniroute-source.zip"
+          unzip -q "$RUNNER_TEMP/omniroute-source.zip" -d "$RUNNER_TEMP/omniroute-extracted"
+          mapfile -t roots < <(find "$RUNNER_TEMP/omniroute-extracted" -mindepth 1 -maxdepth 1 -type d)
+          if [ "${#roots[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one source archive root directory."
+            exit 1
+          fi
+          echo "SOURCE_DIR=${roots[0]}" >> "$GITHUB_ENV"
+          echo "Archive downloaded and extracted."
+
+      - name: Verify source snapshot and copy all files
+        shell: bash
+        run: |
+          set -euo pipefail
+          source_count=$(find "$SOURCE_DIR" -type f | wc -l | tr -d ' ')
+          if [ "$source_count" -ne 32337 ]; then
+            echo "::error::Source file count mismatch. Expected 32337, found $source_count."
+            exit 1
+          fi
+
+          mkdir -p OmniRoute
+          cp -a "$SOURCE_DIR/." OmniRoute/
+
+          copied_count=$(find OmniRoute -type f | wc -l | tr -d ' ')
+          if [ "$copied_count" -ne 32337 ]; then
+            echo "::error::Copied file count mismatch. Expected 32337, found $copied_count."
+            exit 1
+          fi
+
+          echo "Verified copied files: $copied_count"
+          echo "Copied directory size:"
+          du -sh OmniRoute
+
+      - name: Commit and push the imported snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add --all -- OmniRoute/
+          if git diff --cached --quiet; then
+            echo "No changes detected; nothing to commit."
+            exit 0
+          fi
+          git commit -m "Import OmniRoute source snapshot"
+          git fetch origin main
+          git rebase origin/main
+          git push origin HEAD:main
+
+      - name: Final verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          final_count=$(find OmniRoute -type f | wc -l | tr -d ' ')
+          test "$final_count" -eq 32337
+          echo "SUCCESS: Fabale/OmniRoute contains $final_count files."
